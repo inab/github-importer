@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "GitHub Importer"
+abstract: >
+  Module of the ELIXIR Software Observatory for retrieving and parsing
+  metadata from GitHub repositories.
+authors:
+  - family-names: "Martín del Pico"
+    given-names: "Eva"
+    affiliation: "Barcelona Supercomputing Center (BSC), INB"
+repository-code: "https://github.com/inab/github-importer"
+url: "https://github.com/inab/github-importer"
+keywords:
+  - ELIXIR
+  - Software Observatory
+  - OpenEBench
+  - metadata
+  - GitHub
+  - importer
+license: "MIT"
+version: "0.1.0"
+date-released: "2025-10-08"
+preferred-citation:
+  type: software
+  title: "GitHub Importer"
+  version: "0.1.0"
+  authors:
+    - family-names: "Martín del Pico"
+      given-names: "Eva"
+  institution: "Barcelona Supercomputing Center (BSC) – INB"
+  license: "MIT"
+  repository-code: "https://github.com/inab/github-importer"
+  notes: "Part of the ELIXIR Software Observatory."
