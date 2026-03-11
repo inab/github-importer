@@ -22,7 +22,7 @@ The tool requires the following environment variables to be set:
 - `MONGO_PWD`: the password for the MongoDB server.
 - `MONGO_AUTH_SRC`: the authentication source for the MongoDB server.
 - `MONGO_DB`: the name of the MongoDB database.
-- `REPOSITORIES`: the name of the database where the gathered metadata will be stored.
+- `ALAMBIQUE`: the name of the database where the gathered metadata will be stored.
 - `PRETOOLS`: the name of the Pretools database. The tool will read the list of repositories from this database.
 - `GITHUB_TOKEN`: the user GitHub token to use for the GitHub metadata API. The token must have `read:packages` enabled.
 

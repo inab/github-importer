@@ -109,8 +109,8 @@ if __name__ == '__main__':
 
     token = os.getenv('GITHUB_TOKEN')
 
-    REPOSITORIES = os.getenv('REPOSITORIES', default='repositoriesDev')
-    repositories_collection = connect_db(REPOSITORIES)
+    ALAMBIQUE = os.getenv('ALAMBIQUE', default='alambiqueDev')
+    alambique_collection = connect_db(ALAMBIQUE)
     PRETOOLS = os.getenv('PRETOOLS', default='pretoolsDev')
     pretools_collection = connect_db(PRETOOLS)
 
@@ -127,15 +127,16 @@ if __name__ == '__main__':
             continue
         else:
             if retrieved_info:
-                identifier = repository_url
+                identifier = 'github/' + retrieved_info['name']
                 entry = {
                     'data': retrieved_info,
-                    '@data_source': 'github'
+                    '@data_source': 'github',
+                    '@source_url': repository_url
                 }
-                document_w_metadata = add_metadata_to_entry(identifier, entry, repositories_collection)
-                push_entry(document_w_metadata, repositories_collection)
+                document_w_metadata = add_metadata_to_entry(identifier, entry, alambique_collection)
+                push_entry(document_w_metadata, alambique_collection)
                 #print('New entry inserted to the database.')
                 #print(document_w_metadata)
-            else:
+            else: 
                 logging.error(f"Failed to get metadata for repository: {repository_url}")
         

@@ -5,8 +5,8 @@ name = "pypi"
 
 [packages]
 pymongo = "*"
-requests = "*"
 python-dotenv = "*"
+requests = "*"
 
 [dev-packages]
 
