@@ -7,10 +7,18 @@ on:
   pull_request:
     branches:
       - main
+  # Publishing a GitHub Release ships that release's tag as an image, without
+  # going through the tagging job below.
+  release:
+    types:
+      - published
 
 jobs:
-  
-  tag_version:
+
+  # Cutting a release (tag + image) only happens on a push to main.
+  # Pull requests run check_version below, which validates without shipping.
+  release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
     outputs:
@@ -18,12 +26,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v3
+        with:
+          # Tags are needed for the "already tagged" check below.
+          fetch-depth: 0
 
       # Step to fetch the version, validate, and tag the code
       - name: Fetch version and create Git tag
         id: fetch_version
         run: |
-          VERSION=$(cat VERSION)
+          VERSION=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
 
           echo "Validating version format for $VERSION..."
 
@@ -58,12 +69,69 @@ jobs:
           # Set the version as an output using GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
-  build:
+  # Same validation as the release job, minus the tagging and the push, so a
+  # pull request that forgets to bump project.version fails before it merges.
+  check_version:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    needs: tag_version
 
     steps:
       - uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and check the tag is free
+        run: |
+          VERSION=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+
+          echo "Validating version format for $VERSION..."
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: The version '$VERSION' does not follow Semantic Versioning (e.g., 1.0.0)."
+            exit 1
+          fi
+
+          if [[ "$VERSION" != v* ]]; then
+            VERSION="v$VERSION"
+          fi
+
+          if git rev-parse "$VERSION" >/dev/null 2>&1; then
+            echo "ERROR: Version $VERSION already has a Git tag! Bump project.version in pyproject.toml."
+            exit 1
+          fi
+
+          echo "$VERSION is free; merging this will tag and ship it."
+
+  build:
+    runs-on: ubuntu-latest
+    needs: release
+    # On a push, ship what the release job just tagged. On a published GitHub
+    # Release, the release job is skipped, so `needs` alone would skip this too.
+    if: always() && (github.event_name == 'release' || needs.release.result == 'success')
+
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
+
+      # The version comes from the release job on a push, and from the
+      # published release's tag otherwise.
+      - name: Resolve image version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          else
+            VERSION="${{ needs.release.outputs.version }}"
+          fi
+
+          if [[ -z "$VERSION" ]]; then
+            echo "ERROR: could not resolve a version to tag the image with."
+            exit 1
+          fi
+
+          echo "Building image version $VERSION"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v2
@@ -89,10 +157,10 @@ jobs:
       # Build and tag Docker image using the version fetched in the previous job
       - name: Build and tag Docker image
         run: |
-          docker build -t ghcr.io/inab/github-importer:${{ needs.tag_version.outputs.version }} -t ghcr.io/inab/github-importer:latest .
+          docker build -t ghcr.io/inab/github-importer:${{ steps.version.outputs.version }} -t ghcr.io/inab/github-importer:latest .
 
       # Push Docker image to the registry
       - name: Push Docker image
         run: |
-          docker push ghcr.io/inab/github-importer:${{ needs.tag_version.outputs.version }}
+          docker push ghcr.io/inab/github-importer:${{ steps.version.outputs.version }}
           docker push ghcr.io/inab/github-importer:latest

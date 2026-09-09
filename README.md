@@ -52,6 +52,14 @@ To run the tool, execute the following command:
 python3 main.py
 ``` 
 
+To **import a single repository**:
+
+```bash
+python3 main.py --repo https://github.com/inab/github-metadata-api
+python3 main.py --repo inab/github-metadata-api
+```
+This skips the PRETOOLS listing entirely and imports only the repository given, whether or not it appears in the database. The repository can be passed as a full GitHub URL or as an `OWNER/REPO` shorthand. In this mode `--resume`, `--retry-failed` and `--limit` are ignored, so a repository already marked as completed is imported again.
+
 To **resume an interrupted run**:
 
 ```bash
@@ -69,10 +77,28 @@ This retries repositories that failed in earlier runs while still skipping succe
 
 To **refresh the cached repository listing**: 
 
-```sh
+```bash
 python3 main.py --refresh-listing-cache
 ```
 This rebuilds the list of repositories from PRETOOLS instead of using the local listing cache.
+
+To **import only recently updated entries**:
+
+```bash
+python3 main.py --updated-within-days 10
+```
+This only imports repositories whose PRETOOLS entry was updated within the last 10 days (the
+`last_updated_at` field of the entry, not the activity of the GitHub repository itself). Omitting
+the option, or passing `0` or a negative value, imports the whole listing as before.
+
+The windowed listing is kept in its own cache file (`repos_to_import.updated-10d.json` for the
+example above), so it never overwrites the full `repos_to_import.json`. Like the full listing, it
+is reused until you pass `--refresh-listing-cache`; the importer logs how old it is on reuse,
+since a window slides as time passes.
+
+Note that `--resume` skips every repository already marked as completed, so a repository imported
+once is never refreshed even when its PRETOOLS entry changes. For a recurring incremental run,
+use `--updated-within-days` **without** `--resume`.
 
 To **Limit the number of repositories processed**: 
 
@@ -89,14 +115,16 @@ python3 main.py --resume --delay 3 --max-retries 8
 ### Command-line options
 
 The importer supports the following options: 
+  * `--repo`: import a single repository (`https://github.com/OWNER/REPO` or `OWNER/REPO`) instead of the PRETOOLS listing.
   * `--resume`: skip repositories already completed in the import cache.
   * `--retry-failed`: when used with `--resume`, include repositories that failed in previous runs.
   * `--cache-file`: path to the import cache file. Default: `github_import_cache.json`.
   * `--listing-cache-file`: path to the repository listing cache file. Default: `repos_to_import.json`.
   * `--refresh-listing-cache`: rebuild the repository list from PRETOOLS
+  * `--updated-within-days`: only import repositories whose PRETOOLS entry was updated within the last N days. Uses a separate listing cache file (`repos_to_import.updated-<N>d.json`) and is ignored with `--repo`. Default: no filter.
   * `--run-log-file`: path to the JSONL run log file. Default: `import_run.jsonl`.
   * `--delay`: base delay in seconds between requests. Default: 1.5.
-  * `--max-retries`: maximum number of attempts per repository request. Default: 6.
+  * `--max-retries`: maximum number of attempts per repository request. Default: 1, meaning a failing repository is recorded and skipped immediately, with no backoff wait. Raise it to trade run time for completeness.
   * `--limit`: maximum number of repositories to process in the current run.
 
 ## Local cache files
@@ -104,6 +132,7 @@ The importer supports the following options:
 During execution, the importer creates and updates a few local files: 
 
     * `repos_to_import.json`: cached list of repository URLs to process.
+    * `repos_to_import.updated-<N>d.json`: same, restricted to the `--updated-within-days N` window.
     * `github_import_cache.json`: cache of completed and failed repositories.
     * `import_run.jsonl`: append-only run log with one JSON record per processed repository.
 

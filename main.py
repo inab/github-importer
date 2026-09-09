@@ -5,7 +5,7 @@ import random
 import logging
 import argparse
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -19,8 +19,10 @@ DEFAULT_CACHE_FILE = "github_import_cache.json"
 DEFAULT_LISTING_CACHE_FILE = "repos_to_import.json"
 DEFAULT_RUN_LOG_FILE = "import_run.jsonl"
 DEFAULT_DELAY = 1.5
-DEFAULT_MAX_RETRIES = 6
+DEFAULT_MAX_RETRIES = 1
 DEFAULT_TIMEOUT = 60
+# PRETOOLS provenance field, unprefixed and stored as an ISO-8601 string.
+PRETOOLS_UPDATED_FIELD = "last_updated_at"
 
 
 def utc_now():
@@ -40,6 +42,27 @@ def repo_owner(repo_url: str):
     repo_url = normalize_repo_url(repo_url)
     owner, repo = repo_url.split("/")[-2:]
     return owner, repo
+
+
+def resolve_repo_argument(repo_ref: str) -> str:
+    """Turn a user-provided repository reference into a full GitHub URL.
+
+    Accepts a full URL (http/https, with or without a trailing .git or slash)
+    or an "owner/repo" shorthand.
+    """
+    ref = normalize_repo_url(repo_ref)
+
+    if "://" not in ref:
+        ref = "https://" + (ref if ref.startswith("github.com/") else "github.com/" + ref.lstrip("/"))
+
+    parts = [p for p in ref.split("://", 1)[1].split("/") if p]
+    if len(parts) < 3:
+        raise ValueError(
+            f"Could not read an owner and repository from '{repo_ref}'. "
+            f"Use https://github.com/OWNER/REPO or OWNER/REPO."
+        )
+
+    return ref
 
 
 def append_jsonl(log_path: Path, record: dict) -> None:
@@ -72,8 +95,18 @@ def load_json_file(path: Path, default):
         return default
 
 
-def get_pretools_repositories(pretools_collection):
-    pipeline = [
+def get_pretools_repositories(pretools_collection, updated_since: str = None):
+    """List the GitHub repository URLs referenced by PRETOOLS entries.
+
+    `updated_since` is an ISO-8601 string. PRETOOLS stores its provenance field
+    unprefixed and as a *string* (`last_updated_at`, e.g. "2026-09-04T11:32:54.828140",
+    local naive time), so the cutoff has to be a string too: MongoDB orders String
+    before Date across types, and comparing against a datetime would match nothing.
+    """
+    pipeline = []
+    if updated_since:
+        pipeline.append({"$match": {PRETOOLS_UPDATED_FIELD: {"$gte": updated_since}}})
+    pipeline += [
         {"$unwind": "$data.repository"},
         {"$match": {"data.repository.kind": "github"}},
         {"$project": {"_id": 0, "url": "$data.repository.url"}},
@@ -86,18 +119,51 @@ def get_pretools_repositories(pretools_collection):
         if url:
             repositories.add(normalize_repo_url(url))
 
+    if updated_since and not repositories:
+        logging.warning(
+            f"No PRETOOLS entry has '{PRETOOLS_UPDATED_FIELD}' >= {updated_since}. "
+            f"Either nothing changed upstream, or this collection does not use that "
+            f"field (it must be an ISO-8601 string, not a date)."
+        )
+
     return sorted(repositories)
 
 
-def load_or_build_listing_cache(pretools_collection, listing_cache_path: Path, force_refresh: bool):
+def windowed_listing_path(base: Path, days: int) -> Path:
+    """Listing cache path for a recency window: repos_to_import.updated-10d.json."""
+    return base.with_name(f"{base.stem}.updated-{days}d{base.suffix}")
+
+
+def describe_file_age(path: Path) -> str:
+    try:
+        age_days = (time.time() - path.stat().st_mtime) / 86400
+    except OSError:
+        return "unknown age"
+    return f"{age_days:.1f} days ago"
+
+
+def load_or_build_listing_cache(
+    pretools_collection,
+    listing_cache_path: Path,
+    force_refresh: bool,
+    updated_since: str = None,
+):
     if listing_cache_path.exists() and not force_refresh:
         repos = load_json_file(listing_cache_path, default=[])
         repos = [normalize_repo_url(r) for r in repos]
         repos = sorted(set(repos))
-        logging.info(f"Loaded {len(repos)} repositories from listing cache: {listing_cache_path}")
+        if updated_since:
+            # A windowed listing goes stale as the window slides, so say how old it is.
+            logging.info(
+                f"Reusing windowed listing built {describe_file_age(listing_cache_path)} "
+                f"({len(repos)} repos): {listing_cache_path}. "
+                f"Pass --refresh-listing-cache to rebuild."
+            )
+        else:
+            logging.info(f"Loaded {len(repos)} repositories from listing cache: {listing_cache_path}")
         return repos
 
-    repos = get_pretools_repositories(pretools_collection)
+    repos = get_pretools_repositories(pretools_collection, updated_since=updated_since)
     atomic_json_dump_list(repos, listing_cache_path)
     logging.info(f"Built listing cache with {len(repos)} repositories: {listing_cache_path}")
     return repos
@@ -218,6 +284,15 @@ def get_repository_info(
         "prepare": False,
     }
 
+    def backoff(attempt: int, wait_seconds: float, reason: str) -> bool:
+        """Sleep before the next attempt. Returns False when none are left."""
+        if attempt >= max_attempts:
+            logging.warning(f"{reason}. No attempts left, moving on.")
+            return False
+        logging.warning(f"{reason}. Sleeping {wait_seconds:.1f}s")
+        time.sleep(wait_seconds)
+        return True
+
     for attempt in range(1, max_attempts + 1):
         polite_delay(base_delay)
 
@@ -238,22 +313,22 @@ def get_repository_info(
                 else:
                     wait_seconds = min((2 ** attempt) * base_delay, 300) + random.uniform(1, 3)
 
-                logging.warning(
+                reason = (
                     f"Rate-limited on {repo_url} "
-                    f"(status={response.status_code}, attempt={attempt}/{max_attempts}). "
-                    f"Sleeping {wait_seconds:.1f}s"
+                    f"(status={response.status_code}, attempt={attempt}/{max_attempts})"
                 )
-                time.sleep(wait_seconds)
+                if not backoff(attempt, wait_seconds, reason):
+                    break
                 continue
 
             if response.status_code >= 500:
                 wait_seconds = min((2 ** attempt) * base_delay, 300) + random.uniform(1, 3)
-                logging.warning(
+                reason = (
                     f"Server error on {repo_url} "
-                    f"(status={response.status_code}, attempt={attempt}/{max_attempts}). "
-                    f"Sleeping {wait_seconds:.1f}s"
+                    f"(status={response.status_code}, attempt={attempt}/{max_attempts})"
                 )
-                time.sleep(wait_seconds)
+                if not backoff(attempt, wait_seconds, reason):
+                    break
                 continue
 
             try:
@@ -264,12 +339,9 @@ def get_repository_info(
 
         except requests.RequestException as e:
             wait_seconds = min((2 ** attempt) * base_delay, 300) + random.uniform(1, 3)
-            logging.warning(
-                f"Request failed for {repo_url} "
-                f"(attempt={attempt}/{max_attempts}): {e}. "
-                f"Sleeping {wait_seconds:.1f}s"
-            )
-            time.sleep(wait_seconds)
+            reason = f"Request failed for {repo_url} (attempt={attempt}/{max_attempts}): {e}"
+            if not backoff(attempt, wait_seconds, reason):
+                break
 
     raise RuntimeError(f"Failed after {max_attempts} attempts")
 
@@ -277,6 +349,15 @@ def get_repository_info(
 def parse_args():
     parser = argparse.ArgumentParser(description="Import GitHub metadata with resume and caching support.")
 
+    parser.add_argument(
+        "--repo",
+        default=None,
+        help=(
+            "Import a single repository instead of the PRETOOLS listing. "
+            "Accepts https://github.com/OWNER/REPO or OWNER/REPO. "
+            "Ignores --resume, --retry-failed and --limit."
+        ),
+    )
     parser.add_argument("--resume", action="store_true", help="Skip repositories already completed in import cache.")
     parser.add_argument(
         "--retry-failed",
@@ -299,6 +380,17 @@ def parse_args():
         help="Rebuild repository listing from PRETOOLS instead of using cached listing.",
     )
     parser.add_argument(
+        "--updated-within-days",
+        type=int,
+        default=None,
+        dest="updated_within_days",
+        help=(
+            "Only import repositories whose PRETOOLS entry was updated within the last N days. "
+            "Omitted (or 0/negative) imports the whole listing. Uses its own listing cache file "
+            "and is ignored with --repo."
+        ),
+    )
+    parser.add_argument(
         "--run-log-file",
         default=DEFAULT_RUN_LOG_FILE,
         help=f"Path to JSONL run log file (default: {DEFAULT_RUN_LOG_FILE})",
@@ -313,7 +405,10 @@ def parse_args():
         "--max-retries",
         type=int,
         default=DEFAULT_MAX_RETRIES,
-        help=f"Maximum attempts per repository request (default: {DEFAULT_MAX_RETRIES})",
+        help=(
+            f"Maximum attempts per repository request (default: {DEFAULT_MAX_RETRIES}). "
+            f"With 1, a failing repository is recorded and skipped without any backoff wait."
+        ),
     )
     parser.add_argument(
         "--limit",
@@ -345,18 +440,36 @@ if __name__ == "__main__":
     run_log_path = Path(args.run_log_file)
 
     alambique_collection = connect_db(ALAMBIQUE)
-    pretools_collection = connect_db(PRETOOLS)
 
-    repositories_urls = load_or_build_listing_cache(
-        pretools_collection=pretools_collection,
-        listing_cache_path=listing_cache_path,
-        force_refresh=args.refresh_listing_cache,
-    )
+    # The cutoff is computed here, at the CLI layer, so nothing below has to deal with
+    # clocks. datetime.now() (not utc_now()) matches how PRETOOLS writes the field:
+    # local naive time from datetime.now().isoformat().
+    updated_since = None
+    if args.updated_within_days and args.updated_within_days > 0:
+        updated_since = (datetime.now() - timedelta(days=args.updated_within_days)).isoformat()
+        listing_cache_path = windowed_listing_path(listing_cache_path, args.updated_within_days)
+
+    if args.repo:
+        repositories_urls = [resolve_repo_argument(args.repo)]
+        logging.info(f"Single-repository mode: {repositories_urls[0]}")
+    else:
+        if updated_since:
+            logging.info(
+                f"Only repositories updated since {updated_since} "
+                f"(last {args.updated_within_days} days). Listing cache: {listing_cache_path}"
+            )
+        pretools_collection = connect_db(PRETOOLS)
+        repositories_urls = load_or_build_listing_cache(
+            pretools_collection=pretools_collection,
+            listing_cache_path=listing_cache_path,
+            force_refresh=args.refresh_listing_cache,
+            updated_since=updated_since,
+        )
 
     cache = load_cache(cache_path)
     session = build_session(args.max_retries)
 
-    if args.resume:
+    if args.resume and not args.repo:
         completed = set(cache.get("completed", {}).keys())
         failed = set(cache.get("failed", {}).keys())
 
@@ -373,7 +486,7 @@ if __name__ == "__main__":
                 f"{len(repositories_urls)} repos remain."
             )
 
-    if args.limit is not None:
+    if args.limit is not None and not args.repo:
         repositories_urls = repositories_urls[:args.limit]
         logging.info(f"Limiting this run to {len(repositories_urls)} repositories.")
 
