@@ -137,3 +137,27 @@ During execution, the importer creates and updates a few local files:
     * `import_run.jsonl`: append-only run log with one JSON record per processed repository.
 
 These files allow the importer to resume work safely and avoid repeating already completed imports.
+
+## Running with Docker
+
+Images are published to `ghcr.io/inab/github-importer`. The image contains the source only: no `.env`, no cache files. Configuration comes in as environment variables at run time, and the state files live on a volume mounted at `/data`, which is also the working directory.
+
+```bash
+docker run --rm \
+  --env-file .env \
+  -v gh-importer-state:/data \
+  ghcr.io/inab/github-importer:latest
+```
+
+The entrypoint is `main.py`, so command-line options are appended directly:
+
+```bash
+docker run --rm --env-file .env -v gh-importer-state:/data \
+  ghcr.io/inab/github-importer:latest --resume --updated-within-days 10
+```
+
+`MONGO_HOST` needs a value the container can reach. Inside a container `localhost` is the container itself, so a host-local MongoDB or SSH tunnel has to be reached another way: `-e MONGO_HOST=host.docker.internal` on Docker Desktop, `--network host` on Linux, or the server's real hostname.
+
+Mounting `/data` is what makes a full import restartable. A full pass is around 11,000 repositories and takes hours, and without the volume the import cache dies with the container, leaving `--resume` nothing to resume from. A host directory works in place of the named volume, but it has to be writable by uid 1000, the unprivileged user the importer runs as.
+
+`--updated-within-days` compares against a local naive timestamp written by the upstream ETL, so the image sets `TZ=Europe/Madrid` to match. Pass `-e TZ=...` if that ETL moves to another host.

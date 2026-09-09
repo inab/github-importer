@@ -1,2 +1,6 @@
 .env
 repos_to_import*.json
+github_import_cache.json
+import_run.jsonl
+*.tmp
+__pycache__/
