@@ -1,0 +1,19 @@
+# Deny everything, then allow exactly what the image needs.
+#
+# This is an allowlist on purpose. A denylist silently ships whatever new
+# untracked file lands in the build context, and the two things most likely to
+# land here are a .env holding the Mongo password and the GitHub token, and a
+# multi-megabyte state file (listing cache, import cache, run log) that would
+# be baked in and then reused as if it were fresh.
+#
+# Adding a new source module means adding it here, or the image fails loudly
+# on import.
+*
+
+!main.py
+!utils.py
+!requirements.txt
+!pyproject.toml
+!README.md
+!LICENSE
+!CITATION.cff
