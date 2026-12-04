@@ -35,7 +35,7 @@ The tool requires the following environment variables to be set:
 - `MONGO_HOST`: the hostname of the MongoDB server.
 - `MONGO_PORT`: the port of the MongoDB server.
 - `MONGO_USER`: the username for the MongoDB server.
-- `MONGO_PWD`: the password for the MongoDB server.
+- `MONGO_PASS`: the password for the MongoDB server (the old name `MONGO_PWD` still works).
 - `MONGO_AUTH_SRC`: the authentication source for the MongoDB server.
 - `MONGO_DB`: the name of the MongoDB database.
 - `ALAMBIQUE`: the name of the database where the gathered metadata will be stored.

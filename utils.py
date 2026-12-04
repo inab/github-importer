@@ -163,7 +163,8 @@ def connect_db(collection_name: str):
     mongoHost = os.getenv('MONGO_HOST', default='localhost')
     mongoPort = os.getenv('MONGO_PORT', default='27018')
     mongoUser = os.getenv('MONGO_USER')
-    mongoPass = os.getenv('MONGO_PWD')
+    # MONGO_PASS is the name shared by all importers; MONGO_PWD is the old one.
+    mongoPass = os.getenv('MONGO_PASS') or os.getenv('MONGO_PWD')
     mongoAuthSrc = os.getenv('MONGO_AUTH_SRC', default='admin')
     mongoDb = os.getenv('MONGO_DB', default='oeb-research-software')
 
